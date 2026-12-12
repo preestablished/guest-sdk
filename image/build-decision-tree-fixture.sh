@@ -4,10 +4,8 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "$root"
 [[ $# == 1 ]] || { echo 'usage: image/build-decision-tree-fixture.sh <outdir>' >&2; exit 1; }
-[[ $(uname -m) == x86_64 ]] || { echo 'native x86_64 host required' >&2; exit 1; }
-for tool in cargo rustc gcc make musl-gcc flex bison bc cpio xz depmod curl patch flock sha256sum python3 file tar; do
-  command -v "$tool" >/dev/null || { echo "missing prerequisite: $tool" >&2; exit 1; }
-done
+source "$root/image/decision-tree-prereqs.sh"
+decision_tree_native_preflight
 revision="$(git rev-parse HEAD)"
 [[ $revision =~ ^[0-9a-f]{40}$ ]] || { echo 'SHA-1 SDK source revision required' >&2; exit 1; }
 check_source() {
@@ -30,6 +28,9 @@ mkdir -p "$out"
 exec 9>>"$out/.lock"
 flock 9
 # This output-owned lock covers the private workspace and publication together.
+# Git/Cargo helpers close fd 9 so persistent helper services cannot retain it.
+# Synchronous image/manifest writers retain it until their writes finish, even
+# if the parent is interrupted. Read-only Python helpers do not need it.
 python3 - "$out" "$workspace" 9>&- <<'PYCACHE'
 from pathlib import Path
 import sys
@@ -78,6 +79,7 @@ rm -f "$workspace/kernel-in-progress"
 check_source
 artifact_tmp=''
 trap 'if [[ -n $artifact_tmp ]]; then rm -f -- "$artifact_tmp"; fi' EXIT
+# Filenames mirror ARTIFACTS in decision-tree-manifest.py.
 for artifact in bzImage initramfs.cpio; do
   artifact_tmp="$(mktemp "$out/.${artifact}.XXXXXX")"
   cp -f "$workspace/build/$artifact" "$artifact_tmp"

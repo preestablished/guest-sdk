@@ -8,6 +8,9 @@ import re
 import os
 import tempfile
 
+FIXED_FIELDS = {"schema_version": 1, "layout_version": 1, "n": 8}
+ARTIFACTS = ("bzImage", "initramfs.cpio")
+
 
 def unique(pairs):
     result = {}
@@ -24,9 +27,9 @@ def validate(out, revision=None):
 
 
 def validate_data(data, out, revision=None):
-    if not isinstance(data, dict) or set(data) != {"schema_version", "layout_version", "n", "sdk_revision", "artifacts"}:
+    if not isinstance(data, dict) or set(data) != set(FIXED_FIELDS) | {"sdk_revision", "artifacts"}:
         raise ValueError("unexpected manifest fields")
-    for key, expected in [("schema_version", 1), ("layout_version", 1), ("n", 8)]:
+    for key, expected in FIXED_FIELDS.items():
         if type(data[key]) is not int or data[key] != expected:
             raise ValueError(f"invalid {key}")
     if not isinstance(data["sdk_revision"], str) or not re.fullmatch(r"[0-9a-f]{40}", data["sdk_revision"]):
@@ -34,14 +37,14 @@ def validate_data(data, out, revision=None):
     if revision is not None and data["sdk_revision"] != revision:
         raise ValueError("SDK revision mismatch")
     artifacts = data["artifacts"]
-    if not isinstance(artifacts, list) or len(artifacts) != 2:
+    if not isinstance(artifacts, list) or len(artifacts) != len(ARTIFACTS):
         raise ValueError("expected two artifacts")
     seen = set()
     for artifact in artifacts:
         if not isinstance(artifact, dict) or set(artifact) != {"filename", "sha256"}:
             raise ValueError("unexpected artifact fields")
         name, digest = artifact["filename"], artifact["sha256"]
-        if not isinstance(name, str) or name not in {"bzImage", "initramfs.cpio"} or name in seen:
+        if not isinstance(name, str) or name not in ARTIFACTS or name in seen:
             raise ValueError("invalid or duplicate filename")
         seen.add(name)
         if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
@@ -60,17 +63,19 @@ def main():
     if args.write:
         if args.revision is None:
             parser.error("--write requires --revision")
-        data = dict(schema_version=1, layout_version=1, n=8, sdk_revision=args.revision,
+        data = dict(FIXED_FIELDS, sdk_revision=args.revision,
                     artifacts=[dict(filename=name, sha256=hashlib.sha256((args.out / name).read_bytes()).hexdigest())
-                               for name in ["bzImage", "initramfs.cpio"]])
+                               for name in ARTIFACTS])
         validate_data(data, args.out, args.revision)
         fd, name = tempfile.mkstemp(prefix=".fixture-", suffix=".json", dir=args.out)
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as temp:
                 temp.write(json.dumps(data, indent=2) + "\n")
             os.replace(name, args.out / "fixture.json")
-        finally:
+        except BaseException:
             Path(name).unlink(missing_ok=True)
+            raise
+        return
     validate(args.out, args.revision)
 
 

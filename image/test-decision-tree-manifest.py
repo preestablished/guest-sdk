@@ -25,7 +25,7 @@ class ManifestTests(unittest.TestCase):
             self.assertFalse((out / "fixture.json").exists())
             sentinel = out / "sentinel"
             sentinel.write_bytes(b"preserve")
-            (out / "fixture.json.tmp").symlink_to(sentinel)
+            (out / "fixture.json").symlink_to(sentinel)
             subprocess.run(command + ["a" * 40], check=True)
             self.assertEqual(sentinel.read_bytes(), b"preserve")
             self.assertFalse((out / "fixture.json").is_symlink())
@@ -41,16 +41,17 @@ class ManifestTests(unittest.TestCase):
             data = dict(schema_version=1, layout_version=1, n=8, sdk_revision="a" * 40,
                         artifacts=[dict(filename=name, sha256=manifest.hashlib.sha256((out / name).read_bytes()).hexdigest())
                                    for name in ["bzImage", "initramfs.cpio"]])
-            def check(value):
+            def check(value, revision="a" * 40):
                 (out / "fixture.json").write_text(json.dumps(value))
-                return manifest.validate(out, "a" * 40)
+                return manifest.validate(out, revision)
             self.assertEqual(check(data), data)
             mutations = [dict(data, extra=0), dict(data, n=True), dict(data, layout_version=2),
                          dict(data, schema_version=True), dict(data, schema_version=1.0),
                          dict(data, layout_version=True), dict(data, layout_version=1.0), dict(data, n=8.0),
-                         dict(data, sdk_revision="b" * 40), dict(data, sdk_revision="A" * 40),
+                         dict(data, sdk_revision="b" * 40),
                          {k: v for k, v in data.items() if k != "n"}]
-            for filename in ["../bzImage", "dir/bzImage", "unknown", "initramfs.cpio"]:
+            mutations.append(dict(data, artifacts=[data["artifacts"][1], data["artifacts"][1]]))
+            for filename in ["../bzImage", "dir/bzImage", "unknown"]:
                 mutations.append(dict(data, artifacts=[dict(data["artifacts"][0], filename=filename), data["artifacts"][1]]))
             for digest in ["0" * 64, "G" * 64, "a" * 63]:
                 mutations.append(dict(data, artifacts=[dict(data["artifacts"][0], sha256=digest), data["artifacts"][1]]))
@@ -58,6 +59,8 @@ class ManifestTests(unittest.TestCase):
             for value in mutations:
                 with self.subTest(value=value), self.assertRaises(ValueError):
                     check(value)
+            with self.assertRaises(ValueError):
+                check(dict(data, sdk_revision="A" * 40), revision=None)
             for raw in [json.dumps(data)[:-1] + ',"n":8}',
                         json.dumps(data).replace('"filename": "bzImage"', '"filename":"bzImage","filename":"bzImage"')]:
                 (out / "fixture.json").write_text(raw)

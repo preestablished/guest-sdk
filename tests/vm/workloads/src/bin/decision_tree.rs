@@ -38,14 +38,14 @@ impl Path {
         }
     }
 
-    fn choose(&mut self, decision: FaultDecision) -> bool {
+    fn choose(&mut self, decision: FaultDecision) -> Option<u8> {
         let branch = match decision {
             FaultDecision::Proceed => 0,
             FaultDecision::Workload { kind: 64, arg: 0 } => 0,
             FaultDecision::Workload { kind: 64, arg: 1 } => 1,
             _ => {
                 self.bytes[12..16].copy_from_slice(&2u32.to_le_bytes());
-                return false;
+                return None;
             }
         };
         let i = self.completed;
@@ -69,7 +69,7 @@ impl Path {
             self.bytes[12..16].copy_from_slice(&1u32.to_le_bytes());
         }
         self.bytes[8..12].copy_from_slice(&(self.completed as u32).to_le_bytes());
-        true
+        Some(branch)
     }
 
     fn publish(&self) {
@@ -111,11 +111,11 @@ fn main() {
     let mut scratch = 0u64;
     for point in POINTS {
         let decision = sdk::inject_point(point);
-        if !path.choose(decision) {
+        let Some(branch) = path.choose(decision) else {
             path.publish();
             park();
-        }
-        if path.bytes[48 + path.completed - 1] == 0 {
+        };
+        if branch == 0 {
             for i in 0..32 {
                 scratch = std::hint::black_box(scratch.rotate_left(7).wrapping_add(i));
             }
@@ -186,10 +186,13 @@ fn decision_tree_model_matches_published_state() {
             if i == 7 {
                 expected[12] = 1;
             }
-            assert!(path.choose(FaultDecision::Workload {
-                kind: 64,
-                arg: branch
-            }));
+            assert_eq!(
+                path.choose(FaultDecision::Workload {
+                    kind: 64,
+                    arg: branch
+                }),
+                Some(branch as u8)
+            );
             assert_eq!(path.bytes.as_slice(), expected);
         }
         assert_eq!(node, [255, 263][script]);
@@ -199,7 +202,7 @@ fn decision_tree_model_matches_published_state() {
 #[test]
 fn decision_tree_proceed_and_invalid_answers() {
     let mut path = Path::new();
-    assert!(path.choose(FaultDecision::Proceed));
+    assert_eq!(path.choose(FaultDecision::Proceed), Some(0));
     assert_eq!(&path.bytes[16..20], &[0; 4]);
     assert_eq!(path.node, 1);
     let before = path.bytes;
@@ -208,7 +211,7 @@ fn decision_tree_proceed_and_invalid_answers() {
         FaultDecision::Workload { kind: 65, arg: 0 },
         FaultDecision::Platform { kind: 1, arg: 0 },
     ] {
-        assert!(!path.choose(decision));
+        assert_eq!(path.choose(decision), None);
         let mut expected = before;
         expected[12] = 2;
         assert_eq!(path.bytes, expected);

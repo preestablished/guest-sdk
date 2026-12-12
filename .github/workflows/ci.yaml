@@ -43,6 +43,7 @@ jobs:
         with: { workspaces: guest-sdk }
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      # Build ordinary host executables as well as the test harnesses.
       - run: cargo build --workspace
       - run: cargo test --workspace
       - run: python3 ci/check-decision-tree-test.py --pure
@@ -125,7 +126,6 @@ jobs:
           sudo apt-get install -y build-essential musl-tools flex bison bc libelf-dev libssl-dev cpio xz-utils kmod curl patch util-linux
       - name: Decision-tree fixture and builder isolation
         run: |
-          ./image/build-decision-tree-fixture.sh target/decision-tree-fixture
           ./image/test-decision-tree-fixture-builder.sh
 
   # aarch64 lane: wire + host + SDK hosted tests only — these crates compile
@@ -294,12 +294,7 @@ jobs:
         timeout-minutes: 60
         run: |
           set -euo pipefail
-          for tool in gcc make musl-gcc flex bison bc cpio xz depmod curl patch flock sha256sum python3 file tar; do
-            command -v "$tool"
-          done
-          python3 ci/check-decision-tree-test.py
-          DETGUEST_VM_TESTS=1 cargo test -p detguest-vmtest --test decision_tree_roundtrip --release \
-            decision_tree_region_and_branches_roundtrip -- --ignored --exact --nocapture --test-threads=1 \
+          DETGUEST_VM_TESTS=1 python3 ci/check-decision-tree-test.py --run \
             2>&1 | tee "$DETGUEST_EVIDENCE_DIR/decision-tree.log"
       - name: Upload Intel evidence
         if: always()

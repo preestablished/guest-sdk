@@ -18,8 +18,7 @@ No Docker or privileged build is used by this builder.
 ```sh
 rustup target add x86_64-unknown-linux-musl &&
 ./image/build-decision-tree-fixture.sh target/decision-tree-fixture &&
-python3 image/decision-tree-manifest.py target/decision-tree-fixture --revision "$(git rev-parse HEAD)" &&
-./image/test-decision-tree-fixture-builder.sh
+python3 image/decision-tree-manifest.py target/decision-tree-fixture --revision "$(git rev-parse HEAD)"
 ```
 
 The isolation regression deliberately rebuilds the normal `image/build`
@@ -27,6 +26,10 @@ baseline with a marked test stage, then checks it against concurrent fixture
 builders. Run that regression in a dedicated build checkout if you need to
 retain other generated baseline images. The production fixture builder itself
 never writes there.
+
+```sh
+./image/test-decision-tree-fixture-builder.sh
+```
 
 The builder separately builds detguest-agent and the decision-tree bin as static
 musl executables, stages the boot manifest, and invokes a private copy of the
@@ -47,6 +50,11 @@ Accepted builds remove fixture.json before staging new inputs; later failure
 leaves no success manifest. Check the builder's
 exit status before validating with the expected source revision. Do not modify
 the checkout while building.
+
+Each SDK revision retains its own kernel and Cargo cache under image-workspaces.
+To reclaim disk space, stop builders/readers using that output and remove obsolete
+revision directories or the entire output directory. Cache cleanup is caller-owned;
+the builder retains older revisions for reuse.
 
 Output is `bzImage`, `initramfs.cpio`, and `fixture.json`. Consumers pin the clean
 40-hex source revision and verify both SHA-256s before booting. Source provenance
@@ -69,8 +77,10 @@ JSON schema is:
 The validator rejects missing, extra or duplicate fields, duplicate/unknown
 filenames, path separators, malformed hashes/revisions and checksum mismatches.
 The builder publishes the JSON by atomic rename after both artifact copies.
-Consumers should read after their builder invocation completes; readers sharing
-an active output directory can take its `.lock` while validating and loading artifacts.
+Use a dedicated output for a consumer, or hold a shared `.lock` from before
+validation until both artifacts have been loaded or copied into private storage.
+Consumers sharing an output with other builders must hold that lock throughout;
+waiting only for their own builder to finish does not protect later reads.
 Do not treat old artifacts without valid metadata as a successful build.
 
 The minimal plain-autostart manifest is committed at
@@ -182,13 +192,15 @@ Final nodes are 255 and 263. Every intermediate digest, including the basis:
 Run the pure contract and exact-name KVM acceptance gates:
 
 ```sh
-python3 ci/check-decision-tree-test.py --pure &&
-cargo test -p detguest-workloads --bin decision-tree decision_tree_model_matches_published_state -- --exact &&
-python3 ci/check-decision-tree-test.py &&
-DETGUEST_VM_TESTS=1 cargo test -p detguest-vmtest --test decision_tree_roundtrip --release decision_tree_region_and_branches_roundtrip -- --ignored --exact --nocapture --test-threads=1
+python3 ci/check-decision-tree-test.py --pure --run &&
+DETGUEST_VM_TESTS=1 python3 ci/check-decision-tree-test.py --run
 ```
 
-The ignored VM test fails on missing opt-in, KVM, tools, artifacts or build
+The helper discovers and executes the same exact selection: pure test
+`decision_tree_model_matches_published_state` or ignored VM test
+`decision_tree_region_and_branches_roundtrip`. VM execution uses release mode
+with `--ignored --exact --nocapture --test-threads=1`. Discovery without `--run`
+never boots a VM. The ignored VM test fails on missing opt-in, KVM, tools, artifacts or build
 failure. It checks initial bytes, every completed frame's model bytes, golden
 vectors, exact query names/sequence, TableFaultPlan decisions, canonical answers,
 FRAME_COUNTER writes and retention after completion. Hosted musl CI builds the

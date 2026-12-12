@@ -1,8 +1,28 @@
 //! Plain Linux fixture acceptance: named region, real queries and frame exits.
-use detguest_host::{FaultRule, InjectResponder, OwnedPayload, SinkOp, TableFaultPlan};
-use detguest_vmtest::harness::{HarnessFaultPlan, StopReason, VmConfig, VmHarness};
+use detguest_host::{FaultRule, GuestEvent, InjectResponder, OwnedPayload, SinkOp, TableFaultPlan};
+use detguest_vmtest::harness::{HarnessFaultPlan, Observed, StopReason, VmConfig, VmHarness};
 use detguest_wire::{ports::PORT_INJECT, FaultDecision, RingId};
 use std::{os::fd::AsRawFd, path::PathBuf, process::Command, time::Duration};
+
+fn decision_activity(observed: &Observed) -> bool {
+    !observed.frame_counter_writes.is_empty()
+        || observed.events.iter().any(|event| {
+            matches!(
+                event.payload,
+                OwnedPayload::InjectQuery { .. } | OwnedPayload::FrameMark { .. }
+            )
+        })
+}
+
+fn frame_marks(events: &[GuestEvent]) -> Vec<u32> {
+    events
+        .iter()
+        .filter_map(|event| match event.payload {
+            OwnedPayload::FrameMark { frame_index } if event.ring == RingId::W => Some(frame_index),
+            _ => None,
+        })
+        .collect()
+}
 
 // Independent host model: explicit byte concatenation, never an unaligned cast.
 fn model(choices: &[u32]) -> Vec<u8> {
@@ -96,32 +116,39 @@ fn decision_tree_region_and_branches_roundtrip() {
         .expect("validate locked fixture")
         .success());
     let cfg = VmConfig::new(out.join("bzImage"), out.join("initramfs.cpio"));
-    let goldens: [[u64; 9]; 2] = [
-        [
-            0xcbf29ce484222325,
-            0xf5bb428f0b081fc4,
-            0xfb9523704c1f5406,
-            0x9ef0763f6d39b1f3,
-            0x9e7b26f504440b2f,
-            0x70f228ed3c283994,
-            0x4a672889a38f45ae,
-            0xb1fcf357ff4dc787,
-            0x5b448a795c2972af,
-        ],
-        [
-            0xcbf29ce484222325,
-            0xf5bb428f0b081fc4,
-            0xfb9523704c1f5406,
-            0x9ef0763f6d39b1f3,
-            0x9e7b26f504440b2f,
-            0x0c7a200d1bb93380,
-            0x3e53440445e04de4,
-            0xc6b279c301765d71,
-            0xede6d494287538d6,
-        ],
+    let cases: [([u32; 8], u32, [u64; 9]); 2] = [
+        (
+            [0; 8],
+            255,
+            [
+                0xcbf29ce484222325,
+                0xf5bb428f0b081fc4,
+                0xfb9523704c1f5406,
+                0x9ef0763f6d39b1f3,
+                0x9e7b26f504440b2f,
+                0x70f228ed3c283994,
+                0x4a672889a38f45ae,
+                0xb1fcf357ff4dc787,
+                0x5b448a795c2972af,
+            ],
+        ),
+        (
+            [0, 0, 0, 0, 1, 0, 0, 0],
+            263,
+            [
+                0xcbf29ce484222325,
+                0xf5bb428f0b081fc4,
+                0xfb9523704c1f5406,
+                0x9ef0763f6d39b1f3,
+                0x9e7b26f504440b2f,
+                0x0c7a200d1bb93380,
+                0x3e53440445e04de4,
+                0xc6b279c301765d71,
+                0xede6d494287538d6,
+            ],
+        ),
     ];
-    for (script, golden) in goldens.into_iter().enumerate() {
-        let choices: Vec<_> = (0..8).map(|i| u32::from(script == 1 && i == 4)).collect();
+    for (choices, expected_node, golden) in cases {
         let rules = choices
             .iter()
             .enumerate()
@@ -140,55 +167,40 @@ fn decision_tree_region_and_branches_roundtrip() {
             "plain-autostart Ready missing"
         );
         assert_eq!(read_path(&vm), model(&[]));
-        assert!(vm.observed.frame_counter_writes.is_empty());
-        assert!(!vm
-            .observed
-            .events
-            .iter()
-            .any(|e| matches!(e.payload, OwnedPayload::InjectQuery { .. })));
+        assert!(!decision_activity(&vm.observed));
         // Observe fresh gate polls before starting the quiet hold. Host scheduling
         // delays must not consume a short interval before the guest can run.
         let reads_at_ready = vm.observed.pvpad_reads.len();
+        let enough_zero_reads = |observed: &Observed| {
+            observed.pvpad_reads[reads_at_ready..]
+                .iter()
+                .filter(|&&(frame, port, value)| frame == 0 && port == 0 && value == 0)
+                .count()
+                >= 2
+        };
         assert_eq!(
-            vm.run_until(Duration::from_secs(60), |o| {
-                o.pvpad_reads.len() >= reads_at_ready + 2
-                    || !o.frame_counter_writes.is_empty()
-                    || o.events.iter().any(|e| {
-                        matches!(
-                            e.payload,
-                            OwnedPayload::InjectQuery { .. } | OwnedPayload::FrameMark { .. }
-                        )
-                    })
+            vm.run_until(Duration::from_secs(60), |observed| {
+                enough_zero_reads(observed) || decision_activity(observed)
             })
             .expect("observe start-gate polls"),
             StopReason::Predicate
         );
         assert!(
-            vm.observed.pvpad_reads[reads_at_ready..]
-                .iter()
-                .filter(|&&(frame, port, value)| frame == 0 && port == 0 && value == 0)
-                .count()
-                >= 2
+            !decision_activity(&vm.observed),
+            "activity before gate release"
+        );
+        assert!(
+            enough_zero_reads(&vm.observed),
+            "missing zero-pad gate polls"
         );
         // Resume at the snapshot root while pad zero still holds the guest.
         assert_eq!(
-            vm.run_until(Duration::from_millis(100), |o| {
-                !o.frame_counter_writes.is_empty()
-                    || o.events.iter().any(|e| {
-                        matches!(
-                            e.payload,
-                            OwnedPayload::InjectQuery { .. } | OwnedPayload::FrameMark { .. }
-                        )
-                    })
-            })
-            .expect("hold zero-pad start gate"),
+            vm.run_until(Duration::from_millis(100), decision_activity)
+                .expect("hold zero-pad start gate"),
             StopReason::Timeout
         );
         vm.drain();
-        assert!(!vm.observed.events.iter().any(|e| matches!(
-            e.payload,
-            OwnedPayload::InjectQuery { .. } | OwnedPayload::FrameMark { .. }
-        )));
+        assert!(!decision_activity(&vm.observed));
         assert_eq!(read_path(&vm), model(&[]));
         vm.pvpad().set_pad(0, 1);
         for completed in 1..=8 {
@@ -206,15 +218,7 @@ fn decision_tree_region_and_branches_roundtrip() {
                 .last()
                 .expect("frame-boundary drain");
             assert_eq!(frame, completed as u32);
-            let markers: Vec<_> = vm.observed.events[..visible_events]
-                .iter()
-                .filter_map(|e| match e.payload {
-                    OwnedPayload::FrameMark { frame_index } if e.ring == RingId::W => {
-                        Some(frame_index)
-                    }
-                    _ => None,
-                })
-                .collect();
+            let markers = frame_marks(&vm.observed.events[..visible_events]);
             assert_eq!(markers, (1..=completed as u32).collect::<Vec<_>>());
         }
         let published = read_path(&vm);
@@ -233,20 +237,12 @@ fn decision_tree_region_and_branches_roundtrip() {
             .any(|e| matches!(e.payload, OwnedPayload::WorkloadExited { .. })));
         assert_eq!(read_path(&vm), published);
         assert_eq!(vm.observed.frame_counter_writes.len(), 8);
-        let markers: Vec<_> = vm
-            .observed
-            .events
-            .iter()
-            .filter_map(|e| match e.payload {
-                OwnedPayload::FrameMark { frame_index } if e.ring == RingId::W => Some(frame_index),
-                _ => None,
-            })
-            .collect();
+        let markers = frame_marks(&vm.observed.events);
         assert_eq!(markers, (1..=8).collect::<Vec<_>>());
         for (i, digest) in golden.iter().enumerate() {
             assert_eq!(&published[60 + i * 8..68 + i * 8], &digest.to_le_bytes());
         }
-        assert_eq!(&published[56..60], &[255u32, 263][script].to_le_bytes());
+        assert_eq!(&published[56..60], &expected_node.to_le_bytes());
         assert_eq!(
             vm.observed.frame_counter_writes,
             (1..=8).collect::<Vec<_>>()
