@@ -19,7 +19,11 @@ def unique(pairs):
 
 def validate(out, revision=None):
     data = json.loads((out / "fixture.json").read_text(), object_pairs_hook=unique)
-    if set(data) != {"schema_version", "layout_version", "n", "sdk_revision", "artifacts"}:
+    return validate_data(data, out, revision)
+
+
+def validate_data(data, out, revision=None):
+    if not isinstance(data, dict) or set(data) != {"schema_version", "layout_version", "n", "sdk_revision", "artifacts"}:
         raise ValueError("unexpected manifest fields")
     for key, expected in [("schema_version", 1), ("layout_version", 1), ("n", 8)]:
         if type(data[key]) is not int or data[key] != expected:
@@ -58,6 +62,7 @@ def main():
         data = dict(schema_version=1, layout_version=1, n=8, sdk_revision=args.revision,
                     artifacts=[dict(filename=name, sha256=hashlib.sha256((args.out / name).read_bytes()).hexdigest())
                                for name in ["bzImage", "initramfs.cpio"]])
+        validate_data(data, args.out, args.revision)
         temp = args.out / "fixture.json.tmp"
         temp.write_text(json.dumps(data, indent=2) + "\n")
         os.replace(temp, args.out / "fixture.json")

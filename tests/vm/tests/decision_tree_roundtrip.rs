@@ -2,7 +2,7 @@
 use detguest_host::{FaultRule, InjectResponder, OwnedPayload, SinkOp, TableFaultPlan};
 use detguest_vmtest::harness::{HarnessFaultPlan, StopReason, VmConfig, VmHarness};
 use detguest_wire::{ports::PORT_INJECT, FaultDecision, RingId};
-use std::{path::PathBuf, process::Command, time::Duration};
+use std::{os::fd::AsRawFd, path::PathBuf, process::Command, time::Duration};
 
 // Independent host model: explicit byte concatenation, never an unaligned cast.
 fn model(choices: &[u32]) -> Vec<u8> {
@@ -73,6 +73,33 @@ fn decision_tree_region_and_branches_roundtrip() {
         .status()
         .expect("fixture builder prerequisites")
         .success());
+    let revision = Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(&root)
+        .output()
+        .expect("SDK revision");
+    assert!(revision.status.success());
+    let revision = String::from_utf8(revision.stdout).unwrap();
+    let fixture_lock = std::fs::File::open(
+        out.join("image-workspaces")
+            .join(revision.trim())
+            .join(".lock"),
+    )
+    .expect("fixture workspace lock");
+    // SAFETY: flock borrows a live file descriptor. Keep the file until all
+    // VM loads finish, so a concurrent builder cannot replace either artifact.
+    assert_eq!(
+        unsafe { libc::flock(fixture_lock.as_raw_fd(), libc::LOCK_SH) },
+        0
+    );
+    assert!(Command::new("python3")
+        .arg("image/decision-tree-manifest.py")
+        .arg(&out)
+        .args(["--revision", revision.trim()])
+        .current_dir(&root)
+        .status()
+        .expect("validate locked fixture")
+        .success());
     let cfg = VmConfig::new(out.join("bzImage"), out.join("initramfs.cpio"));
     let goldens: [[u64; 9]; 2] = [
         [
@@ -124,6 +151,26 @@ fn decision_tree_region_and_branches_roundtrip() {
             .events
             .iter()
             .any(|e| matches!(e.payload, OwnedPayload::InjectQuery { .. })));
+        // Resume at the snapshot root while pad zero still holds the guest.
+        assert_eq!(
+            vm.run_until(Duration::from_millis(100), |o| {
+                !o.frame_counter_writes.is_empty()
+                    || o.events
+                        .iter()
+                        .any(|e| matches!(e.payload, OwnedPayload::InjectQuery { .. }))
+            })
+            .expect("hold zero-pad start gate"),
+            StopReason::Timeout
+        );
+        assert!(
+            vm.observed
+                .pvpad_reads
+                .iter()
+                .filter(|&&(frame, port, value)| frame == 0 && port == 0 && value == 0)
+                .count()
+                >= 2
+        );
+        assert_eq!(read_path(&vm), model(&[]));
         vm.pvpad().set_pad(0, 1);
         for completed in 1..=8 {
             let reason = vm
@@ -134,8 +181,44 @@ fn decision_tree_region_and_branches_roundtrip() {
             assert_eq!(reason, StopReason::Predicate);
             assert_eq!(vm.observed.frame_counter_writes.len(), completed);
             assert_eq!(read_path(&vm), model(&choices[..completed]));
+            let &(frame, visible_events) = vm
+                .observed
+                .frame_boundary_event_counts
+                .last()
+                .expect("frame-boundary drain");
+            assert_eq!(frame, completed as u32);
+            let markers: Vec<_> = vm.observed.events[..visible_events]
+                .iter()
+                .filter_map(|e| match e.payload {
+                    OwnedPayload::FrameMark { frame_index } if e.ring == RingId::W => {
+                        Some(frame_index)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(markers, (1..=completed as u32).collect::<Vec<_>>());
         }
         let published = read_path(&vm);
+        // The completed process must retain its region without more queries,
+        // answers or markers. Validate the full traces after this hold too.
+        assert_eq!(
+            vm.run_until(Duration::from_millis(100), |_| false)
+                .expect("retention run"),
+            StopReason::Timeout
+        );
+        vm.drain();
+        assert_eq!(read_path(&vm), published);
+        assert_eq!(vm.observed.frame_counter_writes.len(), 8);
+        let markers: Vec<_> = vm
+            .observed
+            .events
+            .iter()
+            .filter_map(|e| match e.payload {
+                OwnedPayload::FrameMark { frame_index } if e.ring == RingId::W => Some(frame_index),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(markers, (1..=8).collect::<Vec<_>>());
         for (i, digest) in golden.iter().enumerate() {
             assert_eq!(&published[60 + i * 8..68 + i * 8], &digest.to_le_bytes());
         }
@@ -187,19 +270,6 @@ fn decision_tree_region_and_branches_roundtrip() {
         assert_eq!(
             answers,
             expected.iter().map(|(_, d)| d.pack()).collect::<Vec<_>>()
-        );
-        // Let the completed guest run long enough to detect an extra frame/query
-        // or dropped handle. A deadline is the expected stop for its spin loop.
-        assert_eq!(
-            vm.run_until(Duration::from_millis(100), |_| false)
-                .expect("retention run"),
-            StopReason::Timeout
-        );
-        assert_eq!(read_path(&vm), published);
-        assert_eq!(vm.observed.frame_counter_writes.len(), 8);
-        assert_eq!(
-            vm.responder.plan_mut().table_mut().unwrap().decisions.len(),
-            8
         );
     }
 }

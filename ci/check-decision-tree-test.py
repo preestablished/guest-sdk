@@ -17,4 +17,8 @@ else:
 output = subprocess.check_output(command, cwd=root, text=True)
 if output.splitlines().count(f"{name}: test") != 1:
     raise SystemExit(f"missing exact test: {name}\n{output}")
+if args.pure:
+    ignored = subprocess.check_output(command + ["--ignored"], cwd=root, text=True)
+    if f"{name}: test" in ignored.splitlines():
+        raise SystemExit(f"pure acceptance test must not be ignored: {name}")
 print(f"found exact test: {name}")

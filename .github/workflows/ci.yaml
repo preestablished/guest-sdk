@@ -256,19 +256,6 @@ jobs:
           timeout 18m env DETGUEST_VM_TESTS=1 cargo test -p detguest-vmtest \
             --test m4_acceptance -- --ignored --nocapture --test-threads=1 \
             2>&1 | tee "$DETGUEST_EVIDENCE_DIR/m4-acceptance.log"
-      - uses: dtolnay/rust-toolchain@stable
-        with: { targets: x86_64-unknown-linux-musl }
-      - name: Decision-tree fixture roundtrip
-        timeout-minutes: 60
-        run: |
-          set -euo pipefail
-          for tool in gcc make musl-gcc flex bison bc cpio xz depmod curl patch flock sha256sum python3 file tar; do
-            command -v "$tool"
-          done
-          python3 ci/check-decision-tree-test.py
-          DETGUEST_VM_TESTS=1 cargo test -p detguest-vmtest --test decision_tree_roundtrip --release \
-            decision_tree_region_and_branches_roundtrip -- --ignored --exact --nocapture --test-threads=1 \
-            2>&1 | tee "$DETGUEST_EVIDENCE_DIR/decision-tree.log"
       - name: Ms5 inject and reattach gates
         run: |
           set -o pipefail
@@ -300,6 +287,19 @@ jobs:
             determinism_replay_seeded_iterations_are_bit_identical \
             -- --ignored --exact --nocapture --test-threads=1 \
             2>&1 | tee "$DETGUEST_EVIDENCE_DIR/../m5-replay.log"
+      - name: Install decision-tree musl target
+        run: rustup target add x86_64-unknown-linux-musl
+      - name: Decision-tree fixture roundtrip
+        timeout-minutes: 60
+        run: |
+          set -euo pipefail
+          for tool in gcc make musl-gcc flex bison bc cpio xz depmod curl patch flock sha256sum python3 file tar; do
+            command -v "$tool"
+          done
+          python3 ci/check-decision-tree-test.py
+          DETGUEST_VM_TESTS=1 cargo test -p detguest-vmtest --test decision_tree_roundtrip --release \
+            decision_tree_region_and_branches_roundtrip -- --ignored --exact --nocapture --test-threads=1 \
+            2>&1 | tee "$DETGUEST_EVIDENCE_DIR/decision-tree.log"
       - name: Upload Intel evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

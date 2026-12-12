@@ -4,6 +4,7 @@ import importlib.util
 import json
 from pathlib import Path
 import sys
+import subprocess
 import tempfile
 import unittest
 sys.dont_write_bytecode = True
@@ -13,6 +14,20 @@ spec.loader.exec_module(manifest)
 
 
 class ManifestTests(unittest.TestCase):
+    def test_writer_rejects_before_publication(self):
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory)
+            for name in ["bzImage", "initramfs.cpio"]:
+                (out / name).write_bytes(name.encode())
+            command = [sys.executable, str(Path(__file__).with_name("decision-tree-manifest.py")),
+                       str(out), "--write", "--revision"]
+            self.assertNotEqual(subprocess.run(command + ["XYZ"], capture_output=True).returncode, 0)
+            self.assertFalse((out / "fixture.json").exists())
+            subprocess.run(command + ["a" * 40], check=True)
+            published = (out / "fixture.json").read_bytes()
+            self.assertNotEqual(subprocess.run(command + ["XYZ"], capture_output=True).returncode, 0)
+            self.assertEqual((out / "fixture.json").read_bytes(), published)
+
     def test_strict_schema_and_hashes(self):
         with tempfile.TemporaryDirectory() as directory:
             out = Path(directory)

@@ -16,21 +16,33 @@ checkout. No Docker or privileged build is used by this builder.
 ```sh
 rustup target add x86_64-unknown-linux-musl
 ./image/build-decision-tree-fixture.sh target/decision-tree-fixture
-python3 image/decision-tree-manifest.py target/decision-tree-fixture
+python3 image/decision-tree-manifest.py target/decision-tree-fixture --revision "$(git rev-parse HEAD)"
 ./image/test-decision-tree-fixture-builder.sh
 ```
+
+The isolation regression deliberately rebuilds the normal `image/build`
+baseline with a marked test stage, then checks it against concurrent fixture
+builders. Run that regression in a dedicated build checkout if you need to
+retain other generated baseline images. The production fixture builder itself
+never writes there.
 
 The builder separately builds detguest-agent and the decision-tree bin as static
 musl executables, stages the boot manifest, and invokes a private copy of the
 existing image builder. It requires clean tracked and untracked source state;
 ignored build outputs are allowed. Output must be outside source or in an
-ignored output directory, and cannot be inside image/. It respects Cargo's
-target-directory setting. Only tracked image inputs are copied to
+ignored output directory, and cannot be inside image/. Index entries that hide
+changes (assume-unchanged or skip-worktree) are rejected. Only tracked kernel
+build inputs are copied to
 `<outdir>/image-workspaces/<sdk-revision>/`; a workspace lock covers the entire
 build, staging, publication and digest check. Calls sharing that workspace
-serialize. Different output directories are independent. Existing image/build
-producers retain their original outputs. A failed build leaves no success
-manifest. Do not modify the checkout or share an output directory between
+serialize. Cargo outputs also live in that workspace, overriding caller target
+directory settings so another checkout cannot replace binaries before staging.
+An interrupted kernel build is discarded on retry. Different output directories
+are independent. Existing image/build producers retain their original outputs.
+Early prerequisite/source rejection preserves any prior publication; after the
+locked build starts, a failure leaves no success manifest. Check the builder's
+exit status before validating with the expected source revision. Do not modify
+the checkout or share an output directory between
 *different* source revisions while building.
 
 Output is `bzImage`, `initramfs.cpio`, and `fixture.json`. Consumers pin the clean
@@ -127,6 +139,7 @@ assert len(data) == 132
 version, capacity, completed, status = struct.unpack_from('<4I', data)
 assert (version, capacity) == (1, 8)
 assert 0 <= completed <= 8 and status in (0, 1, 2)
+assert (status == 1) == (completed == 8)
 answers = struct.unpack_from('<8I', data, 16)
 branches = data[48:56]
 node, = struct.unpack_from('<I', data, 56)
