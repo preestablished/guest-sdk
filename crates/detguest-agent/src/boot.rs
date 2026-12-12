@@ -516,16 +516,16 @@ mod tiny {
                     .ok_or_else(|| err("malformed [header]".into()))?
                     .trim();
                 let segs: Vec<&str> = name.split('.').map(str::trim).collect();
-                navigate(&mut root, &segs).map_err(&err)?;
+                navigate(&mut root, &segs).map_err(err)?;
                 cur_path = segs.iter().map(|s| (*s).to_owned()).collect();
             } else if let Some(eq) = line.find('=') {
                 let key = line[..eq].trim();
                 if !valid_key(key) {
                     return Err(err(format!("invalid key {key:?}")));
                 }
-                let value = parse_value(&line[eq + 1..]).map_err(&err)?;
+                let value = parse_value(&line[eq + 1..]).map_err(err)?;
                 let path: Vec<&str> = cur_path.iter().map(String::as_str).collect();
-                let table = navigate(&mut root, &path).map_err(&err)?;
+                let table = navigate(&mut root, &path).map_err(err)?;
                 if table.insert(key.to_owned(), value).is_some() {
                     return Err(err(format!("duplicate key {key:?}")));
                 }

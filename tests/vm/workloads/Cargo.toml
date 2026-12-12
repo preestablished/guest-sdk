@@ -37,3 +37,7 @@ path = "src/bin/game_load_check.rs"
 [dependencies]
 detguest-sdk = { path = "../../../crates/detguest-sdk" }
 libc = "0.2"
+
+[[bin]]
+name = "decision-tree"
+path = "src/bin/decision_tree.rs"
