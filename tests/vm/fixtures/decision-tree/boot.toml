@@ -1,0 +1,13 @@
+boot_toml_version = 1
+
+[autostart]
+unit = 0
+
+[[unit]]
+id = 0
+exec = "/opt/decision-tree"
+log_mask = 0x1F
+
+[[expected_region]]
+name = "decision-tree.path"
+layout_version = 1

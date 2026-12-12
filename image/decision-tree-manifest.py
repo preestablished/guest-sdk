@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""Strict fixture metadata writer/validator; paths are always fixture-relative."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import os
+
+
+def unique(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate field: {key}")
+        result[key] = value
+    return result
+
+
+def validate(out, revision=None):
+    data = json.loads((out / "fixture.json").read_text(), object_pairs_hook=unique)
+    if set(data) != {"schema_version", "layout_version", "n", "sdk_revision", "artifacts"}:
+        raise ValueError("unexpected manifest fields")
+    for key, expected in [("schema_version", 1), ("layout_version", 1), ("n", 8)]:
+        if type(data[key]) is not int or data[key] != expected:
+            raise ValueError(f"invalid {key}")
+    if not isinstance(data["sdk_revision"], str) or not re.fullmatch(r"[0-9a-f]{40}", data["sdk_revision"]):
+        raise ValueError("invalid SDK revision")
+    if revision is not None and data["sdk_revision"] != revision:
+        raise ValueError("SDK revision mismatch")
+    artifacts = data["artifacts"]
+    if not isinstance(artifacts, list) or len(artifacts) != 2:
+        raise ValueError("expected two artifacts")
+    seen = set()
+    for artifact in artifacts:
+        if not isinstance(artifact, dict) or set(artifact) != {"filename", "sha256"}:
+            raise ValueError("unexpected artifact fields")
+        name, digest = artifact["filename"], artifact["sha256"]
+        if not isinstance(name, str) or name not in {"bzImage", "initramfs.cpio"} or name in seen:
+            raise ValueError("invalid or duplicate filename")
+        seen.add(name)
+        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise ValueError("invalid digest")
+        if hashlib.sha256((out / name).read_bytes()).hexdigest() != digest:
+            raise ValueError(f"checksum mismatch: {name}")
+    return data
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("out", type=Path)
+    parser.add_argument("--revision")
+    parser.add_argument("--write", action="store_true")
+    args = parser.parse_args()
+    if args.write:
+        if args.revision is None:
+            parser.error("--write requires --revision")
+        data = dict(schema_version=1, layout_version=1, n=8, sdk_revision=args.revision,
+                    artifacts=[dict(filename=name, sha256=hashlib.sha256((args.out / name).read_bytes()).hexdigest())
+                               for name in ["bzImage", "initramfs.cpio"]])
+        temp = args.out / "fixture.json.tmp"
+        temp.write_text(json.dumps(data, indent=2) + "\n")
+        os.replace(temp, args.out / "fixture.json")
+    validate(args.out, args.revision)
+
+
+if __name__ == "__main__":
+    main()
