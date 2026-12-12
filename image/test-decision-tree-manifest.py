@@ -23,7 +23,12 @@ class ManifestTests(unittest.TestCase):
                        str(out), "--write", "--revision"]
             self.assertNotEqual(subprocess.run(command + ["XYZ"], capture_output=True).returncode, 0)
             self.assertFalse((out / "fixture.json").exists())
+            sentinel = out / "sentinel"
+            sentinel.write_bytes(b"preserve")
+            (out / "fixture.json.tmp").symlink_to(sentinel)
             subprocess.run(command + ["a" * 40], check=True)
+            self.assertEqual(sentinel.read_bytes(), b"preserve")
+            self.assertFalse((out / "fixture.json").is_symlink())
             published = (out / "fixture.json").read_bytes()
             self.assertNotEqual(subprocess.run(command + ["XYZ"], capture_output=True).returncode, 0)
             self.assertEqual((out / "fixture.json").read_bytes(), published)

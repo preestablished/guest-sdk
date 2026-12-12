@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import re
 import os
+import tempfile
 
 
 def unique(pairs):
@@ -63,9 +64,13 @@ def main():
                     artifacts=[dict(filename=name, sha256=hashlib.sha256((args.out / name).read_bytes()).hexdigest())
                                for name in ["bzImage", "initramfs.cpio"]])
         validate_data(data, args.out, args.revision)
-        temp = args.out / "fixture.json.tmp"
-        temp.write_text(json.dumps(data, indent=2) + "\n")
-        os.replace(temp, args.out / "fixture.json")
+        fd, name = tempfile.mkstemp(prefix=".fixture-", suffix=".json", dir=args.out)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as temp:
+                temp.write(json.dumps(data, indent=2) + "\n")
+            os.replace(name, args.out / "fixture.json")
+        finally:
+            Path(name).unlink(missing_ok=True)
     validate(args.out, args.revision)
 
 

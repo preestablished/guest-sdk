@@ -11,7 +11,9 @@ Build on native x86_64 Linux with Rust stable, the
 bc, libelf-dev, libssl-dev, cpio, xz-utils, kmod, curl, patch, util-linux,
 Python 3, file and tar. HTTPS access to the pinned kernel and Rust dependencies
 is required. The workspace also requires the normal sibling control-plane
-checkout. No Docker or privileged build is used by this builder.
+checkout for workspace metadata; neither the agent nor guest build graph depends
+on its proto crate. Cargo builds use the committed lockfile with `--locked`.
+No Docker or privileged build is used by this builder.
 
 ```sh
 rustup target add x86_64-unknown-linux-musl
@@ -33,17 +35,17 @@ ignored build outputs are allowed. Output must be outside source or in an
 ignored output directory, and cannot be inside image/. Index entries that hide
 changes (assume-unchanged or skip-worktree) are rejected. Only tracked kernel
 build inputs are copied to
-`<outdir>/image-workspaces/<sdk-revision>/`; a workspace lock covers the entire
-build, staging, publication and digest check. Calls sharing that workspace
-serialize. Cargo outputs also live in that workspace, overriding caller target
+`<outdir>/image-workspaces/<sdk-revision>/`; an output-directory lock covers the
+entire private build, staging, publication and digest check, including calls
+from different revisions sharing an output. Cargo outputs live
+in the private workspace, overriding caller target
 directory settings so another checkout cannot replace binaries before staging.
 An interrupted kernel build is discarded on retry. Different output directories
 are independent. Existing image/build producers retain their original outputs.
 Early prerequisite/source rejection preserves any prior publication; after the
 locked build starts, a failure leaves no success manifest. Check the builder's
 exit status before validating with the expected source revision. Do not modify
-the checkout or share an output directory between
-*different* source revisions while building.
+the checkout while building.
 
 Output is `bzImage`, `initramfs.cpio`, and `fixture.json`. Consumers pin the clean
 40-hex source revision and verify both SHA-256s before booting. Source provenance
@@ -67,7 +69,7 @@ The validator rejects missing, extra or duplicate fields, duplicate/unknown
 filenames, path separators, malformed hashes/revisions and checksum mismatches.
 The builder publishes the JSON by atomic rename after both artifact copies.
 Consumers should read after their builder invocation completes; readers sharing
-an active workspace can take its `.lock` while validating and loading artifacts.
+an active output directory can take its `.lock` while validating and loading artifacts.
 Do not treat old artifacts without valid metadata as a successful build.
 
 The minimal plain-autostart manifest is committed at

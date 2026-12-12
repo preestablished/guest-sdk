@@ -26,9 +26,9 @@ case "$out/" in
 esac
 workspace="$out/image-workspaces/$revision"
 mkdir -p "$workspace"
-exec 9>"$workspace/.lock"
+exec 9>"$out/.lock"
 flock 9
-# The lock covers source copy, staging, build, publication and verification.
+# This output-owned lock covers the private workspace and publication together.
 rm -f "$out/fixture.json"
 git ls-files -z -- image/build.sh image/kernel.config 'image/patches/*.patch' > "$workspace/image-inputs"
 while IFS= read -r -d '' input; do
@@ -39,8 +39,8 @@ done < "$workspace/image-inputs"
 # Build outputs share the fixture lock, even across checkouts/revisions with a
 # caller-supplied CARGO_TARGET_DIR. No other producer can replace staged binaries.
 target="$workspace/cargo-target"
-cargo build --target-dir "$target" --release --target x86_64-unknown-linux-musl -p detguest-agent
-cargo build --target-dir "$target" --release --target x86_64-unknown-linux-musl -p detguest-workloads --bin decision-tree
+cargo build --locked --target-dir "$target" --release --target x86_64-unknown-linux-musl -p detguest-agent
+cargo build --locked --target-dir "$target" --release --target x86_64-unknown-linux-musl -p detguest-workloads --bin decision-tree
 stage="$workspace/stage"
 rm -rf -- "$stage"
 mkdir -p "$stage/sbin" "$stage/opt" "$stage/etc/detguest"
@@ -58,8 +58,12 @@ rm -f "$workspace/kernel-in-progress"
 "$workspace/build.sh" initramfs "$stage"
 [[ $(git rev-parse HEAD) == "$revision" ]] || { echo 'SDK revision changed during build' >&2; exit 1; }
 check_source
+artifact_tmp=''
+trap 'if [[ -n $artifact_tmp ]]; then rm -f -- "$artifact_tmp"; fi' EXIT
 for artifact in bzImage initramfs.cpio; do
-  cp -f "$workspace/build/$artifact" "$out/$artifact.tmp"
-  mv -f "$out/$artifact.tmp" "$out/$artifact"
+  artifact_tmp="$(mktemp "$out/.${artifact}.XXXXXX")"
+  cp -f "$workspace/build/$artifact" "$artifact_tmp"
+  mv -f "$artifact_tmp" "$out/$artifact"
+  artifact_tmp=''
 done
 python3 image/decision-tree-manifest.py "$out" --revision "$revision" --write

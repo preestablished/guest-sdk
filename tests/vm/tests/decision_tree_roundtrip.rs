@@ -80,12 +80,7 @@ fn decision_tree_region_and_branches_roundtrip() {
         .expect("SDK revision");
     assert!(revision.status.success());
     let revision = String::from_utf8(revision.stdout).unwrap();
-    let fixture_lock = std::fs::File::open(
-        out.join("image-workspaces")
-            .join(revision.trim())
-            .join(".lock"),
-    )
-    .expect("fixture workspace lock");
+    let fixture_lock = std::fs::File::open(out.join(".lock")).expect("fixture output lock");
     // SAFETY: flock borrows a live file descriptor. Keep the file until all
     // VM loads finish, so a concurrent builder cannot replace either artifact.
     assert_eq!(
@@ -155,13 +150,21 @@ fn decision_tree_region_and_branches_roundtrip() {
         assert_eq!(
             vm.run_until(Duration::from_millis(100), |o| {
                 !o.frame_counter_writes.is_empty()
-                    || o.events
-                        .iter()
-                        .any(|e| matches!(e.payload, OwnedPayload::InjectQuery { .. }))
+                    || o.events.iter().any(|e| {
+                        matches!(
+                            e.payload,
+                            OwnedPayload::InjectQuery { .. } | OwnedPayload::FrameMark { .. }
+                        )
+                    })
             })
             .expect("hold zero-pad start gate"),
             StopReason::Timeout
         );
+        vm.drain();
+        assert!(!vm.observed.events.iter().any(|e| matches!(
+            e.payload,
+            OwnedPayload::InjectQuery { .. } | OwnedPayload::FrameMark { .. }
+        )));
         assert!(
             vm.observed
                 .pvpad_reads
@@ -207,6 +210,11 @@ fn decision_tree_region_and_branches_roundtrip() {
             StopReason::Timeout
         );
         vm.drain();
+        assert!(!vm
+            .observed
+            .events
+            .iter()
+            .any(|e| matches!(e.payload, OwnedPayload::WorkloadExited { .. })));
         assert_eq!(read_path(&vm), published);
         assert_eq!(vm.observed.frame_counter_writes.len(), 8);
         let markers: Vec<_> = vm

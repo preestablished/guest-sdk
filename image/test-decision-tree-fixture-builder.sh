@@ -11,8 +11,8 @@ mkdir -p "$root/target"
 work="$(mktemp -d "$root/target/decision-tree-builder-test.XXXXXX")"
 fixture="$work/fixture"
 revision="$(git rev-parse HEAD)"
-cargo build --release --target x86_64-unknown-linux-musl -p detguest-agent
-cargo build --release --target x86_64-unknown-linux-musl -p detguest-workloads --bin decision-tree
+cargo build --locked --release --target x86_64-unknown-linux-musl -p detguest-agent
+cargo build --locked --release --target x86_64-unknown-linux-musl -p detguest-workloads --bin decision-tree
 target="$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
 stage="$work/baseline-stage"
 mkdir -p "$stage/sbin" "$stage/opt" "$stage/etc/detguest"
@@ -36,10 +36,10 @@ fi
 for artifact in bzImage initramfs.cpio; do
   cmp "$fixture/$artifact" "$fixture/image-workspaces/$revision/build/$artifact"
 done
-# Validate under the same workspace lock after each subprocess completes.
+# Validate under the same output lock after each subprocess completes.
 build_and_validate() {
   ./image/build-decision-tree-fixture.sh "$fixture"
-  flock "$fixture/image-workspaces/$revision/.lock" python3 image/decision-tree-manifest.py "$fixture" --revision "$revision"
+  flock "$fixture/.lock" python3 image/decision-tree-manifest.py "$fixture" --revision "$revision"
 }
 build_and_validate > "$work/first.log" 2>&1 & first=$!
 build_and_validate > "$work/second.log" 2>&1 & second=$!
