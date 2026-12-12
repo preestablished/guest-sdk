@@ -46,6 +46,8 @@ class ManifestTests(unittest.TestCase):
                 return manifest.validate(out, "a" * 40)
             self.assertEqual(check(data), data)
             mutations = [dict(data, extra=0), dict(data, n=True), dict(data, layout_version=2),
+                         dict(data, schema_version=True), dict(data, schema_version=1.0),
+                         dict(data, layout_version=True), dict(data, layout_version=1.0), dict(data, n=8.0),
                          dict(data, sdk_revision="b" * 40), dict(data, sdk_revision="A" * 40),
                          {k: v for k, v in data.items() if k != "n"}]
             for filename in ["../bzImage", "dir/bzImage", "unknown", "initramfs.cpio"]:

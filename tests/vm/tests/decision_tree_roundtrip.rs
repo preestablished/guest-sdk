@@ -146,6 +146,30 @@ fn decision_tree_region_and_branches_roundtrip() {
             .events
             .iter()
             .any(|e| matches!(e.payload, OwnedPayload::InjectQuery { .. })));
+        // Observe fresh gate polls before starting the quiet hold. Host scheduling
+        // delays must not consume a short interval before the guest can run.
+        let reads_at_ready = vm.observed.pvpad_reads.len();
+        assert_eq!(
+            vm.run_until(Duration::from_secs(60), |o| {
+                o.pvpad_reads.len() >= reads_at_ready + 2
+                    || !o.frame_counter_writes.is_empty()
+                    || o.events.iter().any(|e| {
+                        matches!(
+                            e.payload,
+                            OwnedPayload::InjectQuery { .. } | OwnedPayload::FrameMark { .. }
+                        )
+                    })
+            })
+            .expect("observe start-gate polls"),
+            StopReason::Predicate
+        );
+        assert!(
+            vm.observed.pvpad_reads[reads_at_ready..]
+                .iter()
+                .filter(|&&(frame, port, value)| frame == 0 && port == 0 && value == 0)
+                .count()
+                >= 2
+        );
         // Resume at the snapshot root while pad zero still holds the guest.
         assert_eq!(
             vm.run_until(Duration::from_millis(100), |o| {
@@ -165,14 +189,6 @@ fn decision_tree_region_and_branches_roundtrip() {
             e.payload,
             OwnedPayload::InjectQuery { .. } | OwnedPayload::FrameMark { .. }
         )));
-        assert!(
-            vm.observed
-                .pvpad_reads
-                .iter()
-                .filter(|&&(frame, port, value)| frame == 0 && port == 0 && value == 0)
-                .count()
-                >= 2
-        );
         assert_eq!(read_path(&vm), model(&[]));
         vm.pvpad().set_pad(0, 1);
         for completed in 1..=8 {

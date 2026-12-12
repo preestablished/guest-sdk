@@ -46,6 +46,7 @@ jobs:
       - run: cargo build --workspace
       - run: cargo test --workspace
       - run: python3 ci/check-decision-tree-test.py --pure
+      - run: python3 ci/check-decision-tree-test.py
       - run: python3 image/test-decision-tree-manifest.py
 
   # M0 acceptance: the wire crate builds and tests without std (bead lcv).

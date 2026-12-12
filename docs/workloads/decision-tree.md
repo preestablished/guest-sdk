@@ -16,9 +16,9 @@ on its proto crate. Cargo builds use the committed lockfile with `--locked`.
 No Docker or privileged build is used by this builder.
 
 ```sh
-rustup target add x86_64-unknown-linux-musl
-./image/build-decision-tree-fixture.sh target/decision-tree-fixture
-python3 image/decision-tree-manifest.py target/decision-tree-fixture --revision "$(git rev-parse HEAD)"
+rustup target add x86_64-unknown-linux-musl &&
+./image/build-decision-tree-fixture.sh target/decision-tree-fixture &&
+python3 image/decision-tree-manifest.py target/decision-tree-fixture --revision "$(git rev-parse HEAD)" &&
 ./image/test-decision-tree-fixture-builder.sh
 ```
 
@@ -42,8 +42,9 @@ in the private workspace, overriding caller target
 directory settings so another checkout cannot replace binaries before staging.
 An interrupted kernel build is discarded on retry. Different output directories
 are independent. Existing image/build producers retain their original outputs.
-Early prerequisite/source rejection preserves any prior publication; after the
-locked build starts, a failure leaves no success manifest. Check the builder's
+Early prerequisite/source/cache rejection preserves any prior publication.
+Accepted builds remove fixture.json before staging new inputs; later failure
+leaves no success manifest. Check the builder's
 exit status before validating with the expected source revision. Do not modify
 the checkout while building.
 
@@ -181,9 +182,9 @@ Final nodes are 255 and 263. Every intermediate digest, including the basis:
 Run the pure contract and exact-name KVM acceptance gates:
 
 ```sh
-python3 ci/check-decision-tree-test.py --pure
-cargo test -p detguest-workloads --bin decision-tree decision_tree_model_matches_published_state -- --exact
-python3 ci/check-decision-tree-test.py
+python3 ci/check-decision-tree-test.py --pure &&
+cargo test -p detguest-workloads --bin decision-tree decision_tree_model_matches_published_state -- --exact &&
+python3 ci/check-decision-tree-test.py &&
 DETGUEST_VM_TESTS=1 cargo test -p detguest-vmtest --test decision_tree_roundtrip --release decision_tree_region_and_branches_roundtrip -- --ignored --exact --nocapture --test-threads=1
 ```
 
